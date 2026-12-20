@@ -4,21 +4,22 @@
 
 #![cfg(any(test, feature = "rust-crypto"))]
 
-use core::{fmt, marker::PhantomData};
+use core::fmt;
 
 use crate::{Error, GcmSst, Generator, Keystream, MaxTagSize, MinTagSize, Nonce, NONCE_SIZE};
-pub use aead::generic_array::ArrayLength;
-use aead::{generic_array::GenericArray, AeadCore, AeadInPlace};
+pub use aead::array::ArraySize;
+use aead::{array::Array, AeadCore, AeadInOut, TagPosition};
 use cipher::{
-    BlockCipher, BlockEncrypt, InnerIvInit, Iv, Key, KeyInit, KeySizeUser, StreamCipher,
-    StreamCipherCore, StreamCipherCoreWrapper,
+    BlockCipherEncrypt, InnerIvInit, Iv, Key, KeyInit, KeySizeUser, StreamCipher, StreamCipherCore,
+    StreamCipherCoreWrapper,
 };
-use ctr::{flavors::CtrFlavor, CtrCore};
+use ctr::{CtrCore, CtrFlavor};
 use inout::InOutBuf;
 use typenum::{
     generic_const_mappings::{Const, ToUInt, U},
-    GrEq, IsGreaterOrEqual, IsLess, IsLessOrEqual, Le, LeEq, NonZero, U12, U256,
+    GrEq, IsGreaterOrEqual, IsLess, IsLessOrEqual, LeEq, NonZero, True, Unsigned, U12, U16, U256,
 };
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// The size in octets of a GCM-SST nonce.
 pub type NonceSize = U12;
@@ -42,8 +43,7 @@ pub type KeystreamWrapper<T> = StreamCipherCoreWrapper<T>;
 
 impl<T: StreamCipherCore> Keystream for KeystreamWrapper<T>
 where
-    T::BlockSize: IsLess<U256>,
-    Le<T::BlockSize, U256>: NonZero,
+    T::BlockSize: IsLess<U256, Output = True> + NonZero,
 {
     fn apply(&mut self, buf: InOutBuf<'_, '_, u8>) -> Result<(), Error> {
         self.try_apply_keystream_inout(buf).map_err(|_| Error)
@@ -60,83 +60,196 @@ where
 impl<G, const T: usize> KeyInit for GcmSst<G, T>
 where
     G: KeyInit,
+    Const<T>: ToUInt,
+    U<T>: IsGreaterOrEqual<MinTagSize> + IsLessOrEqual<MaxTagSize>,
+    GrEq<U<T>, MinTagSize>: NonZero,
+    LeEq<U<T>, MaxTagSize>: NonZero,
 {
     #[inline]
-    fn new(key: &GenericArray<u8, Self::KeySize>) -> Self {
+    fn new(key: &Key<Self>) -> Self {
         Self::new(G::new(key))
     }
 }
 
+/// Implements RustCrypto's [`AeadCore`].
+///
+/// # Security
+///
+/// GCM-SST **must not** be used with random nonces (draft-21 §5). Never
+/// generate nonces for this type with `aead::Generate` or any other random
+/// nonce generator.
 impl<G, const T: usize> AeadCore for GcmSst<G, T>
 where
     Const<T>: ToUInt,
     U<T>: IsGreaterOrEqual<MinTagSize> + IsLessOrEqual<MaxTagSize>,
     GrEq<U<T>, MinTagSize>: NonZero,
     LeEq<U<T>, MaxTagSize>: NonZero,
-    U<T>: ArrayLength<u8>,
+    U<T>: ArraySize,
 {
     type NonceSize = NonceSize;
     type TagSize = U<T>;
-    type CiphertextOverhead = U<T>;
+    const TAG_POSITION: TagPosition = TagPosition::Postfix;
 }
 
-impl<G, const T: usize> AeadInPlace for GcmSst<G, T>
+impl<G, const T: usize> AeadInOut for GcmSst<G, T>
 where
     G: Generator,
-
     Const<T>: ToUInt,
     U<T>: IsGreaterOrEqual<MinTagSize> + IsLessOrEqual<MaxTagSize>,
     GrEq<U<T>, MinTagSize>: NonZero,
     LeEq<U<T>, MaxTagSize>: NonZero,
-    U<T>: ArrayLength<u8>,
+    U<T>: ArraySize,
     [u8; T]: Into<aead::Tag<Self>>,
 {
     #[inline]
-    fn encrypt_in_place_detached(
+    fn encrypt_inout_detached(
         &self,
         nonce: &aead::Nonce<Self>,
         associated_data: &[u8],
-        buffer: &mut [u8],
+        buffer: InOutBuf<'_, '_, u8>,
     ) -> aead::Result<aead::Tag<Self>> {
-        let nonce = nonce.as_slice().try_into().map_err(|_| aead::Error)?;
-        let tag = self.seal_in_place(nonce, buffer, associated_data)?;
+        let nonce: &Nonce = nonce.as_slice().try_into().map_err(|_| aead::Error)?;
+        let tag = self.seal_inout(nonce, buffer, associated_data)?;
         Ok(tag.into())
     }
 
     #[inline]
-    fn decrypt_in_place_detached(
+    fn decrypt_inout_detached(
         &self,
         nonce: &aead::Nonce<Self>,
         associated_data: &[u8],
-        buffer: &mut [u8],
+        buffer: InOutBuf<'_, '_, u8>,
         tag: &aead::Tag<Self>,
     ) -> aead::Result<()> {
-        let nonce = nonce.as_slice().try_into().map_err(|_| aead::Error)?;
+        let nonce: &Nonce = nonce.as_slice().try_into().map_err(|_| aead::Error)?;
         let tag = tag.as_slice().try_into().map_err(|_| aead::Error)?;
-        self.open_in_place(nonce, buffer, tag, associated_data)
+        self.open_inout(nonce, buffer, tag, associated_data)
             .map_err(Into::into)
     }
 }
 
-/// A counter-mode [`Generator`]. The protocol must limit input lengths
-/// so the chosen counter never carries into the 12-byte nonce.
-pub struct CtrGen<C, F> {
-    cipher: C,
-    _flavor: PhantomData<F>,
+/// Full-range 32-bit big-endian counter flavor for GCM-SST (draft-21 §4.1).
+///
+/// Formats each counter block as `nonce || 0* || BE32(i)` for `0 <= i <= u32::MAX`
+/// (emitting at most `2^32` blocks) and never carries into the 12-byte nonce.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Be32 {}
+
+#[derive(Clone)]
+pub(crate) struct Be32Nonce<B: ArraySize> {
+    ctr: u64,
+    block: Array<u8, B>,
 }
 
-impl<C, F> CtrGen<C, F> {
-    /// Creates a `CtrGen`.
-    #[inline]
-    pub fn new(cipher: C) -> Self {
-        Self {
-            cipher,
-            _flavor: PhantomData,
-        }
+impl<B: ArraySize> Drop for Be32Nonce<B> {
+    fn drop(&mut self) {
+        self.ctr.zeroize();
+        self.block.zeroize();
     }
 }
 
-impl<C, F> Clone for CtrGen<C, F>
+impl<B: ArraySize> ZeroizeOnDrop for Be32Nonce<B> {}
+
+impl<B> CtrFlavor<B> for Be32
+where
+    B: ArraySize + IsGreaterOrEqual<U16>,
+    GrEq<B, U16>: NonZero,
+{
+    type CtrNonce = Be32Nonce<B>;
+    type Backend = u64;
+    const NAME: &'static str = "GcmSst32BE";
+
+    #[inline]
+    fn remaining(cn: &Self::CtrNonce) -> Option<usize> {
+        (1u64 << 32).saturating_sub(cn.ctr).try_into().ok()
+    }
+
+    #[inline(always)]
+    fn current_block(cn: &Self::CtrNonce) -> Array<u8, B> {
+        let mut block = cn.block.clone();
+        let [.., b0, b1, b2, b3] = cn.ctr.to_be_bytes();
+        if let Some(tail) = block.last_chunk_mut::<4>() {
+            *tail = [b0, b1, b2, b3];
+        }
+        block
+    }
+
+    #[inline]
+    fn next_block(cn: &mut Self::CtrNonce) -> Array<u8, B> {
+        let block = Self::current_block(cn);
+        cn.ctr = cn.ctr.saturating_add(1);
+        block
+    }
+
+    #[inline]
+    fn from_nonce(block: &Array<u8, B>) -> Self::CtrNonce {
+        let ctr = match block.last_chunk::<4>() {
+            Some(tail) => u64::from(u32::from_be_bytes(*tail)),
+            None => 0,
+        };
+        let mut base = block.clone();
+        if let Some(tail) = base.last_chunk_mut::<4>() {
+            *tail = [0; 4];
+        }
+        Be32Nonce { ctr, block: base }
+    }
+
+    #[inline]
+    fn as_backend(cn: &Self::CtrNonce) -> Self::Backend {
+        cn.ctr
+    }
+
+    #[inline]
+    fn set_from_backend(cn: &mut Self::CtrNonce, v: Self::Backend) {
+        cn.ctr = v.min(1u64 << 32);
+    }
+}
+
+/// A 32-bit big-endian counter-mode [`Generator`] per draft-21 §4.1.
+///
+/// Formats each counter block as `nonce || 0* || BE32(i)` for `0 <= i <= u32::MAX`,
+/// requires a block size of at least 16 bytes (and less than 256 bytes), and
+/// enforces the `2^32`-block keystream limit internally so the counter can never
+/// carry into the 12-byte nonce.
+pub struct CtrGen<C> {
+    cipher: C,
+}
+
+impl<C> CtrGen<C>
+where
+    C: BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero,
+{
+    /// Maximum payload length in octets after the 48-byte subkey prefix.
+    pub const MAX_PAYLOAD_LEN: u64 = match (1u64 << 32).checked_mul(C::BlockSize::U64) {
+        Some(total) => match total.checked_sub(48) {
+            Some(max) => max,
+            None => unreachable!(),
+        },
+        None => unreachable!(),
+    };
+
+    /// Creates a `CtrGen`.
+    #[inline]
+    pub fn new(cipher: C) -> Self {
+        Self { cipher }
+    }
+
+    #[inline]
+    fn init_wrapper(&self, nonce: &Nonce) -> KeystreamWrapper<CtrCore<&C, Be32>> {
+        let mut iv = Zeroizing::new(Iv::<CtrCore<&C, Be32>>::default());
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "C::BlockSize >= U16 proves NONCE_SIZE (12) is in bounds"
+        )]
+        iv[..NONCE_SIZE].copy_from_slice(nonce);
+        let core = CtrCore::<_, Be32>::inner_iv_init(&self.cipher, &iv);
+        KeystreamWrapper::from_core(core)
+    }
+}
+
+impl<C> Clone for CtrGen<C>
 where
     C: Clone,
 {
@@ -144,56 +257,100 @@ where
     fn clone(&self) -> Self {
         Self {
             cipher: self.cipher.clone(),
-            _flavor: PhantomData,
         }
     }
 }
 
-impl<C, F> fmt::Debug for CtrGen<C, F>
-where
-    C: fmt::Debug,
-{
+impl<C> fmt::Debug for CtrGen<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CtrGen").finish_non_exhaustive()
     }
 }
 
-impl<C, F> Generator for CtrGen<C, F>
+impl<C: ZeroizeOnDrop> ZeroizeOnDrop for CtrGen<C> {}
+
+impl<C> Generator for CtrGen<C>
 where
-    C: BlockEncrypt + BlockCipher,
-    C::BlockSize: IsLess<U256> + IsGreaterOrEqual<U12>,
-    Le<C::BlockSize, U256>: NonZero,
-    GrEq<C::BlockSize, U12>: NonZero,
-    F: CtrFlavor<C::BlockSize>,
+    C: BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero,
 {
     #[inline]
+    fn check_lengths(&self, payload_len: usize, _ad_len: usize) -> Result<(), Error> {
+        if u64::try_from(payload_len).is_ok_and(|n| n <= Self::MAX_PAYLOAD_LEN) {
+            Ok(())
+        } else {
+            Err(Error)
+        }
+    }
+
+    #[inline]
     fn init(&self, nonce: &Nonce) -> impl Keystream {
-        let core = CtrCore::<_, F>::inner_iv_init(&self.cipher, &{
-            let mut iv = Iv::<CtrCore<&C, F>>::default();
-            #[allow(
-                clippy::indexing_slicing,
-                reason = "The compiler can prove that `NONCE_SIZE` is in bounds"
-            )]
-            iv[..NONCE_SIZE].copy_from_slice(nonce);
-            iv
-        });
-        KeystreamWrapper::from_core(core)
+        self.init_wrapper(nonce)
     }
 }
 
-impl<C, F> KeySizeUser for CtrGen<C, F>
+impl<C> KeySizeUser for CtrGen<C>
 where
     C: KeySizeUser,
 {
     type KeySize = C::KeySize;
 }
 
-impl<C, F> KeyInit for CtrGen<C, F>
+impl<C> KeyInit for CtrGen<C>
 where
-    C: KeyInit,
+    C: KeyInit + BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero,
 {
     #[inline]
     fn new(key: &Key<Self>) -> Self {
         Self::new(C::new(key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aes::{Aes128Enc, Aes256Enc};
+    use cipher::StreamCipherSeek;
+
+    fn check_be32_endpoints<C>()
+    where
+        C: BlockCipherEncrypt<BlockSize = U16> + KeyInit + Clone,
+    {
+        let key = Key::<C>::default();
+        let cipher = C::new(&key);
+        let gen = CtrGen::new(cipher.clone());
+        let nonce = [0xffu8; NONCE_SIZE];
+        let mut iv = Array::<u8, U16>::from([0xffu8; 16]);
+        *iv.last_chunk_mut::<4>().unwrap() = [0; 4];
+        // Exercise the exact counter constructor used by CtrGen::init.
+        let mut ctr = gen.init_wrapper(&nonce);
+        for i in [0u32, 1, 2, 3, u32::MAX] {
+            let mut expected = iv;
+            *expected.last_chunk_mut::<4>().unwrap() = i.to_be_bytes();
+            cipher.encrypt_block(&mut expected);
+            ctr.try_seek(u64::from(i) << 4).unwrap();
+            let mut got = [0u8; 16];
+            ctr.try_apply_keystream(&mut got).unwrap();
+            assert_eq!(got.as_slice(), expected.as_slice());
+        }
+        // Exhausted right after block u32::MAX; must never carry into the nonce.
+        let mut extra = [0xAAu8; 1];
+        assert!(ctr.try_apply_keystream(&mut extra).is_err());
+        assert_eq!(extra, [0xAAu8; 1]);
+
+        // Seeking past 2^32 blocks leaves zero remaining capacity.
+        ctr.try_seek(1u64 << 36).unwrap();
+        assert!(ctr.try_apply_keystream(&mut extra).is_err());
+    }
+
+    #[test]
+    fn be32_endpoints_and_exhaustion() {
+        check_be32_endpoints::<Aes128Enc>();
+        check_be32_endpoints::<Aes256Enc>();
+        assert_eq!(CtrGen::<Aes128Enc>::MAX_PAYLOAD_LEN, (1u64 << 36) - 48);
+        assert_eq!(CtrGen::<Aes256Enc>::MAX_PAYLOAD_LEN, (1u64 << 36) - 48);
     }
 }

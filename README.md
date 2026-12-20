@@ -9,7 +9,7 @@ can change.
   bindings and optional per-direction record state. Start here for AES.
 * [gcm-sst](crates/gcm-sst) provides a generic primitive for implementors.
 
-Both libraries support Rust 1.85+, `no_std` and allocation-free use by default.
+Both libraries support Rust 1.89+, `no_std` and allocation-free use by default.
 Run `cargo test --locked --workspace --all-features` for the vector, API and
 record tests. CI runs library tests on x86-64, i686, AArch64 and big-endian
 s390x. The two latter architectures use QEMU.

@@ -20,7 +20,7 @@ default = []
 # Backwards-compatible feature. Cleanup is always enabled.
 zeroize = []
 alloc = ["aead?/alloc", "cipher?/alloc", "ctr?/alloc", "zeroize/alloc"]
-std = ["alloc", "aead?/std", "cipher?/std", "ctr?/std", "inout/std", "zeroize/std"]
+std = ["alloc", "zeroize/std"]
 rust-crypto = ["dep:aead", "dep:cipher", "dep:ctr"]
 testing = ["std", "rust-crypto", "dep:hex", "dep:serde", "dep:serde_json"]
 
@@ -28,8 +28,8 @@ testing = ["std", "rust-crypto", "dep:hex", "dep:serde", "dep:serde_json"]
 aead = { workspace = true, optional = true }
 cipher = { workspace = true, optional = true }
 ctr = { workspace = true, optional = true }
-inout = "0.1"
-polyhash = { version = "0.3.1", features = ["zeroize"] }
+inout.workspace = true
+polyhash.workspace = true
 subtle.workspace = true
 typenum = { workspace = true, features = ["const-generics"] }
 zeroize.workspace = true

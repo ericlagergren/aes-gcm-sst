@@ -7,13 +7,13 @@
 use core::{hint::black_box, time::Duration};
 
 use aes_gcm_sst::{
-    aead::{Key, KeyInit, Nonce},
+    aead::{AeadInOut, Key, KeyInit, Nonce},
     Aes128GcmSst12, Aes128GcmSst14, Aes128GcmSst6, Aes256GcmSst12, Aes256GcmSst14, Aes256GcmSst6,
-    Profile,
+    NonceSize,
 };
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
 
-fn bench_alg<A: KeyInit + Profile>(c: &mut Criterion, name: &str) {
+fn bench_alg<A: KeyInit + AeadInOut<NonceSize = NonceSize>>(c: &mut Criterion, name: &str) {
     let mut group = c.benchmark_group(name);
     let aead = A::new(&Key::<A>::default());
     let mut counter = 0u64;
@@ -33,7 +33,7 @@ fn bench_alg<A: KeyInit + Profile>(c: &mut Criterion, name: &str) {
                 || input(size),
                 |(nonce, data)| {
                     black_box(&aead)
-                        .encrypt_in_place_detached(nonce, &[], data)
+                        .encrypt_inout_detached(nonce, &[], data.as_mut_slice().into())
                         .expect("encrypt")
                 },
                 BatchSize::LargeInput,
@@ -44,13 +44,13 @@ fn bench_alg<A: KeyInit + Profile>(c: &mut Criterion, name: &str) {
                 || {
                     let (nonce, mut data) = input(size);
                     let tag = aead
-                        .encrypt_in_place_detached(&nonce, &[], &mut data)
+                        .encrypt_inout_detached(&nonce, &[], data.as_mut_slice().into())
                         .expect("prepare ciphertext");
                     (nonce, data, tag)
                 },
                 |(nonce, data, tag)| {
                     black_box(&aead)
-                        .decrypt_in_place_detached(nonce, &[], data, tag)
+                        .decrypt_inout_detached(nonce, &[], data.as_mut_slice().into(), tag)
                         .expect("decrypt");
                     black_box(data);
                 },

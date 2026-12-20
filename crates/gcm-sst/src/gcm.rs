@@ -7,7 +7,7 @@ use typenum::{
     generic_const_mappings::{Const, ToUInt, U},
     GrEq, IsGreaterOrEqual, IsLessOrEqual, LeEq, NonZero, Unsigned, U16, U4,
 };
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// An error returned by [`GcmSst`].
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
@@ -23,6 +23,14 @@ impl fmt::Display for Error {
 
 /// A keystream generator.
 pub trait Generator {
+    /// Validates that `payload_len` (plaintext or detached ciphertext length
+    /// in octets) and `ad_len` (associated data length in octets) are within
+    /// this generator's supported bounds before initializing a keystream.
+    ///
+    /// Implementations with finite keystream capacity must reject inputs that
+    /// exceed the remaining capacity after the 48-byte subkey prefix.
+    fn check_lengths(&self, payload_len: usize, ad_len: usize) -> Result<(), Error>;
+
     /// Uses `nonce` to generate a new keystream.
     fn init(&self, nonce: &Nonce) -> impl Keystream;
 }
@@ -64,12 +72,26 @@ const _: () = {
 
 /// Low-level GCM-SST primitive. The protocol must enforce instance limits,
 /// nonce uniqueness, one tag size per key and replay protection.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GcmSst<G, const T: usize> {
     generator: G,
 }
 
-impl<G, const T: usize> GcmSst<G, T> {
+impl<G, const T: usize> fmt::Debug for GcmSst<G, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GcmSst").finish_non_exhaustive()
+    }
+}
+
+impl<G: ZeroizeOnDrop, const T: usize> ZeroizeOnDrop for GcmSst<G, T> {}
+
+impl<G, const T: usize> GcmSst<G, T>
+where
+    Const<T>: ToUInt,
+    U<T>: IsGreaterOrEqual<MinTagSize> + IsLessOrEqual<MaxTagSize>,
+    GrEq<U<T>, MinTagSize>: NonZero,
+    LeEq<U<T>, MaxTagSize>: NonZero,
+{
     /// Creates a new instance of GCM-SST.
     pub fn new(generator: G) -> Self {
         Self { generator }
@@ -89,7 +111,8 @@ where
     ///
     /// # Requirements
     ///
-    /// - `dst` must be at least as long as `plaintext`.
+    /// - `dst` must be at least as long as `plaintext`. Only the
+    ///   `plaintext.len()` prefix of `dst` is written.
     #[inline]
     pub fn seal(
         &self,
@@ -100,7 +123,7 @@ where
     ) -> Result<Tag<T>, Error> {
         let ciphertext = dst.get_mut(..plaintext.len()).ok_or(Error)?;
         let buf = InOutBuf::new(plaintext, ciphertext).map_err(|_| Error)?;
-        self.encrypt(nonce, buf, additional_data)
+        self.seal_inout(nonce, buf, additional_data)
     }
 
     /// Encrypts and authenticates `data` in place and
@@ -112,20 +135,30 @@ where
         data: &mut [u8],
         additional_data: &[u8],
     ) -> Result<Tag<T>, Error> {
-        self.encrypt(nonce, data.into(), additional_data)
+        self.seal_inout(nonce, data.into(), additional_data)
     }
 
-    fn encrypt(
+    /// Encrypts and authenticates `buf`, authenticates `additional_data`, and
+    /// returns the detached tag.
+    #[inline]
+    pub fn seal_inout(
         &self,
         nonce: &Nonce,
         mut buf: InOutBuf<'_, '_, u8>,
-        ad: &[u8],
+        additional_data: &[u8],
     ) -> Result<Tag<T>, Error> {
-        let lengths = encode_lengths(buf.len(), ad.len())?;
+        self.generator
+            .check_lengths(buf.len(), additional_data.len())?;
+        let lengths = encode_lengths(buf.len(), additional_data.len())?;
         let mut ks = self.generator.init(nonce);
         let keys = subkeys(&mut ks)?;
         ks.apply(buf.reborrow())?;
-        Ok(*Self::compute_tag(&keys, buf.get_out(), ad, lengths))
+        Ok(*Self::compute_tag(
+            &keys,
+            buf.get_out(),
+            additional_data,
+            lengths,
+        ))
     }
 
     /// Decrypts and authenticates `ciphertext`, authenticates
@@ -133,8 +166,9 @@ where
     ///
     /// # Requirements
     ///
-    /// - `dst` must be at least as long as the detached `ciphertext`.
-    ///   Authentication failure leaves the destination unchanged.
+    /// - `dst` must be at least as long as the detached `ciphertext`. Only the
+    ///   `ciphertext.len()` prefix of `dst` is written. Authentication failure
+    ///   leaves the destination unchanged.
     #[inline]
     pub fn open(
         &self,
@@ -146,7 +180,7 @@ where
     ) -> Result<(), Error> {
         let plaintext = dst.get_mut(..ciphertext.len()).ok_or(Error)?;
         let buf = InOutBuf::new(ciphertext, plaintext).map_err(|_| Error)?;
-        self.decrypt(nonce, buf, tag, additional_data)
+        self.open_inout(nonce, buf, tag, additional_data)
     }
 
     /// Decrypts and authenticates `ciphertext` in place and
@@ -159,20 +193,25 @@ where
         tag: &Tag<T>,
         additional_data: &[u8],
     ) -> Result<(), Error> {
-        self.decrypt(nonce, data.into(), tag, additional_data)
+        self.open_inout(nonce, data.into(), tag, additional_data)
     }
 
-    fn decrypt(
+    /// Decrypts and authenticates `buf` against `tag` and `additional_data`.
+    /// Authentication failure leaves the output buffer unchanged.
+    #[inline]
+    pub fn open_inout(
         &self,
         nonce: &Nonce,
         buf: InOutBuf<'_, '_, u8>,
         tag: &Tag<T>,
-        ad: &[u8],
+        additional_data: &[u8],
     ) -> Result<(), Error> {
-        let lengths = encode_lengths(buf.len(), ad.len())?;
+        self.generator
+            .check_lengths(buf.len(), additional_data.len())?;
+        let lengths = encode_lengths(buf.len(), additional_data.len())?;
         let mut ks = self.generator.init(nonce);
         let keys = subkeys(&mut ks)?;
-        let expected = Self::compute_tag(&keys, buf.get_in(), ad, lengths);
+        let expected = Self::compute_tag(&keys, buf.get_in(), additional_data, lengths);
         if !bool::from(expected.ct_eq(tag)) {
             return Err(Error);
         }

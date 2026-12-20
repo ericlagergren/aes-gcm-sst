@@ -7,7 +7,7 @@
 )]
 
 use crate::rust_crypto::NonceSize;
-use aead::{AeadInPlace, KeyInit};
+use aead::{AeadInOut, KeyInit};
 use serde::Deserialize;
 use std::sync::LazyLock;
 use typenum::Unsigned;
@@ -42,7 +42,7 @@ static CASES: LazyLock<[Case; 12]> = LazyLock::new(|| {
 ///
 /// # Panics
 /// Panics if an operation or fixture differs from its expected result.
-pub fn run_tests<A: KeyInit + AeadInPlace<NonceSize = NonceSize>>() -> usize {
+pub fn run_tests<A: KeyInit + AeadInOut<NonceSize = NonceSize>>() -> usize {
     let mut exact = 0usize;
     for (index, c) in CASES
         .iter()
@@ -50,7 +50,7 @@ pub fn run_tests<A: KeyInit + AeadInPlace<NonceSize = NonceSize>>() -> usize {
         .filter(|(_, c)| c.key.len() == A::KeySize::USIZE)
     {
         assert_eq!(c.nonce.len(), crate::NONCE_SIZE);
-        let nonce = c.nonce.as_slice().into();
+        let nonce = c.nonce.as_slice().try_into().expect("nonce");
         let cipher = A::new_from_slice(&c.key).expect("AES key");
         assert_eq!(c.full_tag.len(), 16);
         assert_eq!(c.full_tag.get(..c.tag.len()), Some(c.tag.as_slice()));
@@ -65,7 +65,7 @@ pub fn run_tests<A: KeyInit + AeadInPlace<NonceSize = NonceSize>>() -> usize {
         }
         let mut buf = c.plaintext.clone();
         let tag = cipher
-            .encrypt_in_place_detached(nonce, &c.aad, &mut buf)
+            .encrypt_inout_detached(&nonce, &c.aad, buf.as_mut_slice().into())
             .expect("encrypt");
         assert_eq!(buf, c.ciphertext, "case {index}");
         assert_eq!(
@@ -74,7 +74,7 @@ pub fn run_tests<A: KeyInit + AeadInPlace<NonceSize = NonceSize>>() -> usize {
             "case {index}"
         );
         cipher
-            .decrypt_in_place_detached(nonce, &c.aad, &mut buf, &tag)
+            .decrypt_inout_detached(&nonce, &c.aad, buf.as_mut_slice().into(), &tag)
             .expect("decrypt");
         assert_eq!(buf, c.plaintext, "case {index}");
     }

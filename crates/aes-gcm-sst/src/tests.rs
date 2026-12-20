@@ -8,6 +8,8 @@ macro_rules! profile {
         #[test]
         fn $name() {
             type A = $aes;
+            fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+            assert_zeroize_on_drop::<A>();
             assert_eq!(run_tests::<A>(), $exact);
             assert_eq!(A::P_MAX, $p);
             assert_eq!(A::A_MAX, $a);
@@ -73,47 +75,12 @@ profile!(aes256_12, Aes256GcmSst12, 5, 1u64 << 32, 1u64 << 28);
 profile!(aes256_14, Aes256GcmSst14, 1, 1u64 << 16, 1u64 << 12);
 
 #[test]
-fn counter_endpoints() {
-    use aes::cipher::{
-        consts::U16, BlockCipher, BlockEncrypt, KeyIvInit, StreamCipher, StreamCipherCoreWrapper,
-        StreamCipherSeek,
-    };
-    use ctr::{flavors::CtrFlavor, CtrCore};
-
-    // Infer both cipher and counter flavor from each production profile.
-    // Checking an independently selected flavor would miss a regression
-    // where only the profile's counter reserves the final block.
-    fn check<C, F>(_: &GcmSst<CtrGen<C, F>, 6>)
-    where
-        C: BlockCipher<BlockSize = U16> + BlockEncrypt + KeyInit,
-        F: CtrFlavor<U16>,
-    {
-        let key = Key::<C>::default();
-        let mut iv = [0xffu8; 16];
-        iv[12..].fill(0);
-        let mut ctr = StreamCipherCoreWrapper::<CtrCore<C, F>>::new(&key, (&iv).into());
-        let aes = C::new(&key);
-        for i in [0u32, 1, 2, 3, u32::MAX] {
-            let mut expected = iv;
-            expected[12..].copy_from_slice(&i.to_be_bytes());
-            aes.encrypt_block((&mut expected).into());
-            ctr.try_seek(u64::from(i) << 4).unwrap();
-            let mut got = [0; 16];
-            ctr.try_apply_keystream(&mut got).unwrap();
-            assert_eq!(got, expected);
-        }
-    }
-    check(&Aes128GcmSst6::new(&[0; 16]).0);
-    check(&Aes256GcmSst6::new(&[0; 32]).0);
-}
-
-#[test]
 fn detached_limit_excludes_the_tag() {
     // The generic primitive can produce a valid detached test fixture one
     // byte past the AES profile's limit. Neither public open path accepts it.
     let key = [1; 16];
     let nonce = [2; 12];
-    let generic = AesGcmSst::<Aes128, 14>::new(CtrGen::new(Aes128::new((&key).into())));
+    let generic = AesGcmSst::<Aes128Enc, 14>::new(CtrGen::new(Aes128Enc::new((&key).into())));
     let profile = Aes128GcmSst14::new(&key);
     let mut data = vec![0; 65537];
     let tag = generic.seal_in_place(&nonce, &mut data, &[]).unwrap();

@@ -4,6 +4,7 @@
 
 mod gcm;
 pub mod rust_crypto;
+#[doc(hidden)]
 pub mod testing;
 mod tests;
 

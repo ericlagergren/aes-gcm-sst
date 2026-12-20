@@ -24,7 +24,7 @@ jobs:
       CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
       CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - run: rustup target add "$CARGO_BUILD_TARGET"
       - if: matrix.packages
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
@@ -33,7 +33,7 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
@@ -41,14 +41,19 @@ jobs:
           for package in gcm-sst aes-gcm-sst; do
             cargo check --locked -p "$package" --no-default-features
             for feature in alloc std zeroize; do
-              cargo check --locked -p "$package" --features "$feature"
+              cargo check --locked -p "$package" --no-default-features --features "$feature"
             done
             cargo test --locked -p "$package"
+            cargo test --locked -p "$package" --no-default-features
           done
           cargo check --locked -p gcm-sst --features rust-crypto
           cargo check --locked -p gcm-sst --features testing
+          cargo check --locked -p aes-gcm-sst --no-default-features --features session
       - run: cargo test --locked --workspace --all-features --doc
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+      - run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked -p gcm-sst --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked -p aes-gcm-sst --no-default-features --no-deps
       - run: cargo bench --locked --bench throughput -- --test
       - name: Build packages and run tests against the unpacked sources
         run: |
@@ -57,5 +62,5 @@ jobs:
           cargo test --lib --manifest-path gcm-sst-0.1.0/Cargo.toml
           cargo test --lib --manifest-path aes-gcm-sst-0.1.0/Cargo.toml \
             --config "patch.crates-io.gcm-sst.path='$PWD/gcm-sst-0.1.0'"
-      - run: rustup toolchain install 1.85.0 --profile minimal
-      - run: cargo +1.85.0 check --locked --workspace --all-features
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: cargo +1.89.0 test --locked --workspace --all-features

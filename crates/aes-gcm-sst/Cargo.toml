@@ -16,17 +16,18 @@ categories = [ "cryptography", "no-std", "no-std::no-alloc" ]
 workspace = true
 
 [features]
-default = []
+default = ["session"]
+session = []
 # Backwards-compatible feature. Cleanup is always enabled.
 zeroize = []
 alloc = ["aead/alloc", "gcm-sst/alloc"]
-std = ["alloc", "aead/std", "gcm-sst/std"]
+std = ["alloc", "gcm-sst/std"]
 
 [dependencies]
 aead.workspace = true
 aes.workspace = true
-ctr.workspace = true
 gcm-sst = { version = "0.1.0", path = "../gcm-sst", features = ["rust-crypto"] }
+inout.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

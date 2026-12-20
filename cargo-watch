@@ -5,13 +5,16 @@ set -xeuo pipefail
 # cargo install cargo-watch https
 
 cleanup() {
-	local pids
-	read -r -a pids <<EOF
-$(jobs -p)
-EOF
-	echo "pids=${pids[*]}"
-	if [ "${#pids[@]}" -eq 0 ]; then
-		kill -- "${pids[@]/#/-}"
+	local pids=()
+	local pid
+	while IFS= read -r pid; do
+		if [ -n "$pid" ]; then
+			pids+=("$pid")
+		fi
+	done < <(jobs -p)
+	echo "pids=${pids[*]:-}"
+	if [ "${#pids[@]}" -gt 0 ]; then
+		kill -- "${pids[@]}" 2>/dev/null || true
 	fi
 }
 trap 'cleanup' EXIT
