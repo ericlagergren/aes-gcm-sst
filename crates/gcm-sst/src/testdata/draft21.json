@@ -1,0 +1,122 @@
+[
+  {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "",
+    "plaintext": "",
+    "lengths": "00000000000000000000000000000000",
+    "full_tag": "9b1d49ea42b00aecb0bceb8dd0efc2b9",
+    "tag": "9b1d49ea42b00aecb0bceb8d",
+    "ciphertext": ""
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "4041424344",
+    "plaintext": "",
+    "lengths": "00000000000000002800000000000000",
+    "full_tag": "7ff3cba4d5f308a5704e2fd5f23ae8f9",
+    "tag": "7ff3cba4d5f308a5704e2fd5",
+    "ciphertext": ""
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "",
+    "plaintext": "606162636465666768696a6b",
+    "lengths": "60000000000000000000000000000000",
+    "full_tag": "f8de1785fd1a90d9818fcb7b44698a8b",
+    "tag": "f8de1785fd1a90d9818fcb7b",
+    "ciphertext": "64f05bae1ed2403a71255edd"
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "404142434445464748494a4b4c4d4e4f",
+    "plaintext": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e",
+    "lengths": "f8000000000000008000000000000000",
+    "full_tag": "934356140b84482cd014c7407ee9ccb6",
+    "tag": "934356140b84482cd014c740",
+    "ciphertext": "64f05bae1ed2403a71255edd53495ce17dc0cbc785a7a920db4228ff633210"
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "404142434445464748494a4b4c4d4e",
+    "plaintext": "606162636465666768696a6b6c6d6e6f70",
+    "lengths": "88000000000000007800000000000000",
+    "full_tag": "f850b7971143abe9315ad7eb3b0a1681",
+    "tag": "f850b7971143abe9315ad7eb",
+    "ciphertext": "64f05bae1ed2403a71255edd53495ce17d"
+  },
+  {
+    "key": "2923be84e16cd6ae529049f1f1bbe9eb",
+    "nonce": "9a50ee407836fd124932f69e",
+    "aad": "1f035a7d0938251f5dd4cbfc96f5453b130d",
+    "plaintext": "ad4f14f2444066d06bc430b7323ba122f622919d",
+    "lengths": "a0000000000000009000000000000000",
+    "full_tag": "4503bfb0968239b367e970c383c5106f",
+    "tag": "4503bfb09682",
+    "ciphertext": "b865d5160783117321f56cb0754516b3da9db809"
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "",
+    "plaintext": "",
+    "lengths": "00000000000000000000000000000000",
+    "full_tag": "b33531c0e96f4a032a338eec12993e68",
+    "tag": "b33531c0e96f4a032a338eec",
+    "ciphertext": ""
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "4041424344",
+    "plaintext": "",
+    "lengths": "00000000000000002800000000000000",
+    "full_tag": "63acca4d209fb39028ffc31704016761",
+    "tag": "63acca4d209fb39028ffc317",
+    "ciphertext": ""
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "",
+    "plaintext": "606162636465666768696a6b",
+    "lengths": "60000000000000000000000000000000",
+    "full_tag": "e1debffd5f3a85e348bd6fcc6e621090",
+    "tag": "e1debffd5f3a85e348bd6fcc",
+    "ciphertext": "fc462d34a75b22624fd73b27"
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "404142434445464748494a4b4c4d4e4f",
+    "plaintext": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e",
+    "lengths": "f8000000000000008000000000000000",
+    "full_tag": "c35ed7839f21f7bba5a8a28e1f49ed04",
+    "tag": "c35ed7839f21f7bba5a8a28e",
+    "ciphertext": "fc462d34a75b22624fd73b2784de105133117e1758b5edd0d65d683206bbad"
+  },
+  {
+    "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "nonce": "303132333435363738393a3b",
+    "aad": "404142434445464748494a4b4c4d4e",
+    "plaintext": "606162636465666768696a6b6c6d6e6f70",
+    "lengths": "88000000000000007800000000000000",
+    "full_tag": "497c147767a53d5764cefd0326fee7b5",
+    "tag": "497c147767a53d5764cefd03",
+    "ciphertext": "fc462d34a75b22624fd73b2784de105133"
+  },
+  {
+    "key": "2923be84e16cd6ae529049f1f1bbe9ebb3a6db3c870c3e99245e0d1c06b7b312",
+    "nonce": "9a50ee407836fd124932f69e",
+    "aad": "1f035a7d0938251f5dd4cbfc96f5453b130d",
+    "plaintext": "ad4f14f2444066d06bc430b7323ba122f622919d",
+    "lengths": "a0000000000000009000000000000000",
+    "full_tag": "c4a1ca9a38c673afbf9c7349bf3cd54d",
+    "tag": "c4a1ca9a38c673afbf9c7349bf3c",
+    "ciphertext": "b5c2a407f33e9988dec12f10647b3d4feb8ff7cc"
+  }
+]

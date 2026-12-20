@@ -1,53 +1,51 @@
-[package]
-name = "aes-gcm-sst"
-version = "0.1.0"
-edition = "2021"
-description = """
- TODO
-"""
-license = "BSD-3-Clause"
-readme = "README.md"
-repository = "https://github.com/ericlagergren/aes-gcm-sst"
-keywords = [ "aes-gcm", "aes-gcm-sst" ]
-categories = [ "cryptography", "no-std", "no-std::no-alloc" ]
-include = [
-	"LICENSE",
-	"README.md",
-]
+[workspace]
+resolver = "2"
 
-[lints.rust]
-# missing_docs = "warn"
-rust_2018_idioms = "warn"
+members = ["crates/*"]
+
+default-members = ["crates/*"]
+
+[workspace.package]
+authors = ["Eric Lagergren"]
+edition = "2021"
+rust-version = "1.85"
+license = "BSD-3-Clause"
+repository = "https://github.com/ericlagergren/gcm-sst"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
 unused_qualifications = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
+alloc_instead_of_core = "warn"
+arithmetic_side_effects = "warn"
 cast_lossless = "warn"
 cast_possible_wrap = "warn"
 cast_precision_loss = "warn"
 cast_sign_loss = "warn"
+expect_used = "warn"
+implicit_saturating_sub = "warn"
+indexing_slicing = "warn"
+missing_panics_doc = "warn"
 panic = "warn"
+ptr_as_ptr = "warn"
+string_slice = "warn"
+transmute_ptr_to_ptr = "warn"
+undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"
 wildcard_imports = "warn"
 
-[features]
-default = []
-
-# Enable allocations.
-alloc = [
-	"gcm-sst/alloc",
-]
-
-# Enable libstd.
-std = [
-	"gcm-sst/alloc",
-]
-
-[dependencies]
-aes = { version = "0.8", default-features = false }
-gcm-sst = { path = "/Users/eric/git/gcm-sst", default-features = false }
+[workspace.dependencies]
+aead = { version = "0.5", default-features = false }
+aes = { version = "0.8", default-features = false, features = ["zeroize"] }
+cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
+ctr = { version = "0.9", default-features = false, features = ["zeroize"] }
+subtle = { version = "2.5", default-features = false, features = ["core_hint_black_box"] }
 typenum = { version = "1", default-features = false }
+zeroize = { version = "1.8", default-features = false }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = ["--cfg", "docsrs"]
+# Dev
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
