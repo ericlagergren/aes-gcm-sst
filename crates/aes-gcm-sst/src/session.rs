@@ -286,9 +286,10 @@ impl<A: Profile> Sender<A> {
 
     /// Encrypt a record in place and return its sequence number and detached tag.
     ///
-    /// Inputs exceeding the configured length limits return
-    /// [`SessionError::InputTooLong`] without consuming a sequence number.
-    /// An error during encryption itself consumes the sequence number.
+    /// Returns [`SessionError::BudgetExhausted`] if the key budget is already
+    /// exhausted. Otherwise, inputs exceeding the configured length limits
+    /// return [`SessionError::InputTooLong`] without consuming a sequence
+    /// number. An error during encryption itself consumes the sequence number.
     pub fn seal(&mut self, data: &mut [u8], ad: &[u8]) -> Result<(u64, Tag<A>), SessionError> {
         self.seal_inout(data.into(), ad)
     }
@@ -296,9 +297,10 @@ impl<A: Profile> Sender<A> {
     /// Encrypt a record across an [`InOutBuf`] and return its sequence number
     /// and detached tag.
     ///
-    /// Inputs exceeding the configured length limits return
-    /// [`SessionError::InputTooLong`] without consuming a sequence number.
-    /// An error during encryption itself consumes the sequence number.
+    /// Returns [`SessionError::BudgetExhausted`] if the key budget is already
+    /// exhausted. Otherwise, inputs exceeding the configured length limits
+    /// return [`SessionError::InputTooLong`] without consuming a sequence
+    /// number. An error during encryption itself consumes the sequence number.
     pub fn seal_inout(
         &mut self,
         buf: InOutBuf<'_, '_, u8>,

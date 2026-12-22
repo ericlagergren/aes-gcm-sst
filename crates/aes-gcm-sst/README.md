@@ -41,10 +41,11 @@ example(&[0; 32], [0; 12])?; // Test inputs only.
 
 The record layer XORs the salt with a zero-extended big-endian sequence number
 starting at zero. It allows reordering within 64 records. This is a local
-protocol choice; it does not define a standard framing. Opening an invalid
-record leaves the supplied bytes unchanged, and inputs exceeding the configured
-length limits return `SessionError::InputTooLong` without consuming a
-sequence number or decryption budget.
+protocol choice; it does not define a standard framing. Opening an invalid record leaves the supplied bytes unchanged. Once a key
+budget is exhausted, calls fail with `SessionError::BudgetExhausted`; otherwise
+inputs exceeding the configured length limits return
+`SessionError::InputTooLong` without consuming a sequence number or decryption
+budget.
 
 ## Stateless API
 

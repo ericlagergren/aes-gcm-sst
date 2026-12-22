@@ -10,7 +10,7 @@ authors = ["Eric Lagergren"]
 edition = "2021"
 rust-version = "1.89"
 license = "BSD-3-Clause"
-repository = "https://github.com/ericlagergren/gcm-sst"
+repository = "https://github.com/ericlagergren/aes-gcm-sst"
 
 [workspace.lints.rust]
 missing_docs = "warn"
