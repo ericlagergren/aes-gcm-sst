@@ -16,9 +16,19 @@ pub trait Profile: Sealed + AeadInOut<NonceSize = NonceSize> + ZeroizeOnDrop {
     const MAX_PLAINTEXT: u64;
     /// Upper bound per record associated data, in bytes.
     const MAX_AD: u64;
-    /// Default local sender policy. The draft requires the protocol to set this
-    /// limit. Bound the product of invocation count and `MAX_PLAINTEXT` by 2^54.
-    const MAX_ENCRYPTIONS: u64 = (1u64 << 54) / Self::MAX_PLAINTEXT;
+    /// Default failed-authentication cap for this profile.
+    ///
+    /// For 6-byte (48-bit) tag profiles this defaults to `2^24` (forgery
+    /// probability `<= 2^-24`); for 12- and 14-byte profiles it equals `D_MAX`.
+    const DEFAULT_MAX_FAILED_DECRYPTIONS: u64;
+    /// Maximum allowed failed-authentication cap for this profile.
+    ///
+    /// Strictly below `2^48` (`2^40`) for 6-byte tag profiles and `D_MAX` for
+    /// 12- and 14-byte tag profiles.
+    const MAX_FAILED_DECRYPTIONS: u64;
+    /// Default local sender policy. Bounds total AES-CTR keystream volume
+    /// (including the 48-byte per-record subkey prefix) by `2^54` bytes.
+    const MAX_ENCRYPTIONS: u64 = (1u64 << 54) / (Self::MAX_PLAINTEXT + 48);
 }
 
 /// Maximum decryption invocations per AES key (section 4.3).
@@ -28,6 +38,12 @@ pub const D_MAX: u64 = 1 << 54;
 const MAX_VOLUME_BYTES: u128 = 1u128 << 54;
 
 /// Errors returned by [`Sender`] and [`Receiver`].
+///
+/// # Security
+///
+/// Variant distinctions (such as `ReplayOrStale` vs `AuthenticationFailed`)
+/// are intended for local diagnostics and rekeying logic. Applications should
+/// not reflect these distinctions back to untrusted network peers.
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
 pub enum SessionError {
     /// The plaintext, ciphertext, or associated data exceeded the active
@@ -39,7 +55,9 @@ pub enum SessionError {
     /// The sequence number is duplicate, outside the 64-record replay window,
     /// or at or above the configured encryption limit.
     ReplayOrStale,
-    /// Tag verification or underlying AEAD processing failed.
+    /// Underlying AEAD encryption failed.
+    EncryptionFailed,
+    /// Tag verification or underlying AEAD decryption failed.
     AuthenticationFailed,
 }
 
@@ -51,6 +69,7 @@ impl fmt::Display for SessionError {
             Self::InputTooLong => write!(f, "record input exceeds session policy or profile limit"),
             Self::BudgetExhausted => write!(f, "session key budget exhausted; rekey required"),
             Self::ReplayOrStale => write!(f, "replayed, stale, or out-of-range sequence number"),
+            Self::EncryptionFailed => write!(f, "record encryption failed"),
             Self::AuthenticationFailed => write!(f, "record authentication failed"),
         }
     }
@@ -61,19 +80,18 @@ impl fmt::Display for SessionError {
 /// Every limit is validated against the selected [`Profile`] and draft-21 §4.3
 /// (`D_MAX = 2^54`) when constructing a session. Unless explicitly overridden
 /// with [`Policy::with_max_failed_decryptions`], the failed-authentication cap
-/// inherits `max_decryptions`. Zero budgets (`0`) for encryptions, decryptions,
-/// or failed decryptions are rejected at construction; set
-/// `max_failed_decryptions` to `1` to exhaust the receiver upon the first
-/// authentication failure. Protocols using 6-byte (48-bit) tag profiles should
-/// configure a stricter `max_failed_decryptions` cap well below `2^48`
-/// appropriate for their target forgery bound, because `D_MAX = 2^54` exceeds
-/// the 48-bit tag space.
+/// defaults to `min(A::DEFAULT_MAX_FAILED_DECRYPTIONS, max_decryptions)` (which
+/// is `2^24` for 6-byte tag profiles and `max_decryptions` for 12- and 14-byte
+/// profiles). Zero budgets (`0`) for encryptions, decryptions, or failed
+/// decryptions are rejected at construction; set `max_failed_decryptions` to
+/// `1` to exhaust the receiver upon the first authentication failure.
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
 pub struct Policy {
     max_plaintext: u64,
     max_ad: u64,
     max_encryptions: u64,
     max_decryptions: u64,
+    default_max_failed: u64,
     max_failed_decryptions: Option<u64>,
 }
 
@@ -86,6 +104,7 @@ impl Policy {
             max_ad: A::MAX_AD,
             max_encryptions: A::MAX_ENCRYPTIONS,
             max_decryptions: D_MAX,
+            default_max_failed: A::DEFAULT_MAX_FAILED_DECRYPTIONS,
             max_failed_decryptions: None,
         }
     }
@@ -114,13 +133,20 @@ impl Policy {
         self.max_decryptions
     }
 
-    /// Maximum failed decryption attempts per key. Inherits `max_decryptions`
-    /// unless overridden with [`Policy::with_max_failed_decryptions`].
+    /// Maximum failed decryption attempts per key. Defaults to
+    /// `min(A::DEFAULT_MAX_FAILED_DECRYPTIONS, max_decryptions)` unless
+    /// overridden with [`Policy::with_max_failed_decryptions`].
     #[must_use]
     pub const fn max_failed_decryptions(&self) -> u64 {
         match self.max_failed_decryptions {
             Some(limit) => limit,
-            None => self.max_decryptions,
+            None => {
+                if self.default_max_failed < self.max_decryptions {
+                    self.default_max_failed
+                } else {
+                    self.max_decryptions
+                }
+            }
         }
     }
 
@@ -155,8 +181,8 @@ impl Policy {
     }
 
     /// Sets the maximum number of failed authentication attempts per key.
-    /// Must be non-zero; `1` exhausts the receiver upon the first failed
-    /// authentication.
+    /// Must be non-zero and at most `min(A::MAX_FAILED_DECRYPTIONS, max_decryptions)`;
+    /// `1` exhausts the receiver upon the first failed authentication.
     #[must_use]
     pub const fn with_max_failed_decryptions(mut self, max_failed_decryptions: u64) -> Self {
         self.max_failed_decryptions = Some(max_failed_decryptions);
@@ -172,16 +198,17 @@ impl Policy {
             || self.max_ad > A::MAX_AD
             || self.max_decryptions > D_MAX
             || max_failed > self.max_decryptions
+            || max_failed > A::MAX_FAILED_DECRYPTIONS
             || self.max_encryptions > D_MAX
         {
             return Err(Error);
         }
-        // Account for the 48-byte subkey prefix even when max_plaintext < 48.
-        let effective_record = if self.max_plaintext < 48 {
-            48
-        } else {
-            self.max_plaintext
-        };
+        // Every record uses 3 AES subkey blocks (48 bytes) plus ceil(P / 16) payload blocks.
+        let payload_bytes = self
+            .max_plaintext
+            .checked_next_multiple_of(16)
+            .ok_or(Error)?;
+        let effective_record = payload_bytes.checked_add(48).ok_or(Error)?;
         let total = u128::from(self.max_encryptions)
             .checked_mul(u128::from(effective_record))
             .ok_or(Error)?;
@@ -239,10 +266,10 @@ impl<A: ZeroizeOnDrop> ZeroizeOnDrop for Sender<A> {}
 impl<A: Profile> Sender<A> {
     /// Use a fresh, uniformly random key and a separate secret salt with the
     /// default [`Policy`] for profile `A`.
-    pub fn new(cipher: A, salt: Nonce) -> Self {
+    pub fn new(cipher: A, salt: &Nonce) -> Self {
         Self {
             cipher,
-            salt: Zeroizing::new(salt),
+            salt: Zeroizing::new(*salt),
             policy: Policy::for_profile::<A>(),
             next: 0,
         }
@@ -250,11 +277,11 @@ impl<A: Profile> Sender<A> {
 
     /// Creates a sender with an explicit [`Policy`], validating all limits
     /// against profile `A` and draft-21 §4.3.
-    pub fn with_policy(cipher: A, salt: Nonce, policy: Policy) -> Result<Self, Error> {
+    pub fn with_policy(cipher: A, salt: &Nonce, policy: Policy) -> Result<Self, Error> {
         policy.validate::<A>()?;
         Ok(Self {
             cipher,
-            salt: Zeroizing::new(salt),
+            salt: Zeroizing::new(*salt),
             policy,
             next: 0,
         })
@@ -316,7 +343,7 @@ impl<A: Profile> Sender<A> {
         let tag = self
             .cipher
             .encrypt_inout_detached((&*n).into(), ad, buf)
-            .map_err(|_| SessionError::AuthenticationFailed)?;
+            .map_err(|_| SessionError::EncryptionFailed)?;
         Ok((seq, tag))
     }
 }
@@ -364,11 +391,11 @@ impl<A: ZeroizeOnDrop> ZeroizeOnDrop for Receiver<A> {}
 impl<A: Profile> Receiver<A> {
     /// Use the key and salt agreed with the matching sender and the default
     /// [`Policy`] for profile `A`.
-    pub fn new(cipher: A, salt: Nonce) -> Self {
+    pub fn new(cipher: A, salt: &Nonce) -> Self {
         let policy = Policy::for_profile::<A>();
         Self {
             cipher,
-            salt: Zeroizing::new(salt),
+            salt: Zeroizing::new(*salt),
             policy,
             highest: 0,
             seen: 0,
@@ -380,11 +407,11 @@ impl<A: Profile> Receiver<A> {
 
     /// Creates a receiver with an explicit [`Policy`], validating all limits
     /// against profile `A` and draft-21 §4.3.
-    pub fn with_policy(cipher: A, salt: Nonce, policy: Policy) -> Result<Self, Error> {
+    pub fn with_policy(cipher: A, salt: &Nonce, policy: Policy) -> Result<Self, Error> {
         policy.validate::<A>()?;
         Ok(Self {
             cipher,
-            salt: Zeroizing::new(salt),
+            salt: Zeroizing::new(*salt),
             policy,
             highest: 0,
             seen: 0,
@@ -498,12 +525,12 @@ impl<A: Profile> Receiver<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Aes128GcmSst14, Aes128GcmSst6 as A};
+    use crate::{Aes128GcmSst12, Aes128GcmSst14, Aes128GcmSst6 as A};
 
     #[test]
     fn replay_window() {
-        let mut tx = Sender::new(A::new(&[0; 16]), [9; 12]);
-        let mut rx = Receiver::new(A::new(&[0; 16]), [9; 12]);
+        let mut tx = Sender::new(A::new(&[0; 16]), &[9; 12]);
+        let mut rx = Receiver::new(A::new(&[0; 16]), &[9; 12]);
         let mut send = || {
             let mut buf = [1; 17];
             let (seq, tag) = tx.seal(&mut buf, b"header").unwrap();
@@ -549,8 +576,158 @@ mod tests {
     }
 
     #[test]
+    fn replay_window_edge_cases() {
+        let key = [0x11; 16];
+        let salt = [0x22; 12];
+
+        // Immediate replay of seq = 0 does not consume decryption budgets.
+        let mut tx = Sender::new(A::new(&key), &salt);
+        let mut rx = Receiver::new(A::new(&key), &salt);
+        let mut p0 = *b"zero";
+        let (s0, t0) = tx.seal(&mut p0, &[]).unwrap();
+        let saved0 = p0;
+        rx.open(s0, &mut p0, &t0, &[]).unwrap();
+        let rem_d = rx.remaining_decryptions();
+        let rem_f = rx.remaining_failed_decryptions();
+        let mut dup0 = saved0;
+        assert_eq!(
+            rx.open(0, &mut dup0, &t0, &[]),
+            Err(SessionError::ReplayOrStale)
+        );
+        assert_eq!(rx.remaining_decryptions(), rem_d);
+        assert_eq!(rx.remaining_failed_decryptions(), rem_f);
+
+        // seq = 0 then seq = 63 (delta = 63): bit 63 is preserved, so seq = 0 is still a replay.
+        tx.next = 63;
+        let mut p63 = *b"sixty3";
+        let (s63, t63) = tx.seal(&mut p63, &[]).unwrap();
+        let saved63 = p63;
+        rx.open(s63, &mut p63, &t63, &[]).unwrap();
+        assert_eq!(
+            rx.open(0, &mut dup0, &t0, &[]),
+            Err(SessionError::ReplayOrStale)
+        );
+
+        // First packet seq = 63 followed by seq = 0 (offset = 63) is accepted once, then replayed.
+        let mut rx2 = Receiver::new(A::new(&key), &salt);
+        let mut p63_b = saved63;
+        rx2.open(63, &mut p63_b, &t63, &[]).unwrap();
+        let mut p0_b = saved0;
+        rx2.open(0, &mut p0_b, &t0, &[]).unwrap();
+        assert_eq!(&p0_b, b"zero");
+        let mut p0_c = saved0;
+        assert_eq!(
+            rx2.open(0, &mut p0_c, &t0, &[]),
+            Err(SessionError::ReplayOrStale)
+        );
+
+        // delta > u32::MAX and seq == max_encryptions - 1 vs max_encryptions.
+        let wide = Policy::for_profile::<A>()
+            .with_max_plaintext(128)
+            .with_max_encryptions(1u64 << 40);
+        let mut tx_w = Sender::with_policy(A::new(&key), &salt, wide).unwrap();
+        let mut rx_w = Receiver::with_policy(A::new(&key), &salt, wide).unwrap();
+        let (s_first, t_first) = tx_w.seal(&mut [], &[]).unwrap();
+        rx_w.open(s_first, &mut [], &t_first, &[]).unwrap();
+        tx_w.next = (1u64 << 40).checked_sub(1).unwrap();
+        let (s_last, t_last) = tx_w.seal(&mut [], &[]).unwrap();
+        assert_eq!(s_last, (1u64 << 40).checked_sub(1).unwrap());
+        rx_w.open(s_last, &mut [], &t_last, &[]).unwrap();
+        assert_eq!(rx_w.seen, 1);
+        assert_eq!(
+            rx_w.open(1u64 << 40, &mut [], &t_last, &[]),
+            Err(SessionError::ReplayOrStale)
+        );
+
+        // Exhausting remaining_decryptions via valid records.
+        let two = Policy::for_profile::<A>().with_max_decryptions(2);
+        let mut tx2 = Sender::with_policy(A::new(&key), &salt, two).unwrap();
+        let mut rx3 = Receiver::with_policy(A::new(&key), &salt, two).unwrap();
+        for _ in 0..2 {
+            let (s, t) = tx2.seal(&mut [], &[]).unwrap();
+            rx3.open(s, &mut [], &t, &[]).unwrap();
+        }
+        assert!(rx3.is_exhausted());
+        let (s_extra, t_extra) = tx2.seal(&mut [], &[]).unwrap();
+        assert_eq!(
+            rx3.open(s_extra, &mut [], &t_extra, &[]),
+            Err(SessionError::BudgetExhausted)
+        );
+    }
+
+    #[test]
+    fn detached_inout_leaves_dst_untouched_on_errors() {
+        let key = [0x55; 16];
+        let salt = [0x66; 12];
+        let policy = Policy::for_profile::<Aes128GcmSst14>()
+            .with_max_plaintext(4)
+            .with_max_decryptions(2)
+            .with_max_failed_decryptions(1);
+        let mut tx = Sender::with_policy(Aes128GcmSst14::new(&key), &salt, policy).unwrap();
+        let mut rx = Receiver::with_policy(Aes128GcmSst14::new(&key), &salt, policy).unwrap();
+
+        let src = *b"abcd";
+        let mut ct = [0u8; 4];
+        let (seq, tag) = tx
+            .seal_inout(InOutBuf::new(&src, &mut ct).unwrap(), b"ad")
+            .unwrap();
+
+        // InputTooLong leaves dst untouched.
+        let big_src = [0x11u8; 5];
+        let mut big_dst = [0xEEu8; 5];
+        assert_eq!(
+            tx.seal_inout(InOutBuf::new(&big_src, &mut big_dst).unwrap(), b"ad"),
+            Err(SessionError::InputTooLong)
+        );
+        assert_eq!(big_dst, [0xEEu8; 5]);
+        assert_eq!(
+            rx.open_inout(
+                seq,
+                InOutBuf::new(&big_src, &mut big_dst).unwrap(),
+                &tag,
+                b"ad"
+            ),
+            Err(SessionError::InputTooLong)
+        );
+        assert_eq!(big_dst, [0xEEu8; 5]);
+
+        // Valid open_inout writes plaintext to separate dst.
+        let mut pt = [0xEEu8; 4];
+        rx.open_inout(seq, InOutBuf::new(&ct, &mut pt).unwrap(), &tag, b"ad")
+            .unwrap();
+        assert_eq!(pt, src);
+
+        // ReplayOrStale leaves dst untouched.
+        let mut dst = [0xEEu8; 4];
+        assert_eq!(
+            rx.open_inout(seq, InOutBuf::new(&ct, &mut dst).unwrap(), &tag, b"ad"),
+            Err(SessionError::ReplayOrStale)
+        );
+        assert_eq!(dst, [0xEEu8; 4]);
+
+        // AuthenticationFailed leaves dst untouched and exhausts failure budget (1).
+        let (seq2, tag2) = tx
+            .seal_inout(InOutBuf::new(&src, &mut ct).unwrap(), b"ad")
+            .unwrap();
+        let mut bad_tag = tag2;
+        *bad_tag.first_mut().unwrap() ^= 1;
+        assert_eq!(
+            rx.open_inout(seq2, InOutBuf::new(&ct, &mut dst).unwrap(), &bad_tag, b"ad"),
+            Err(SessionError::AuthenticationFailed)
+        );
+        assert_eq!(dst, [0xEEu8; 4]);
+
+        // BudgetExhausted leaves dst untouched even for valid tag.
+        assert_eq!(
+            rx.open_inout(seq2, InOutBuf::new(&ct, &mut dst).unwrap(), &tag2, b"ad"),
+            Err(SessionError::BudgetExhausted)
+        );
+        assert_eq!(dst, [0xEEu8; 4]);
+    }
+
+    #[test]
     fn invocation_and_failure_limits() {
-        let mut tx = Sender::new(A::new(&[0; 16]), [0; 12]);
+        let mut tx = Sender::new(A::new(&[0; 16]), &[0; 12]);
         tx.next = A::MAX_ENCRYPTIONS.checked_sub(1).unwrap();
         assert_eq!(tx.remaining(), 1);
         assert!(!tx.is_exhausted());
@@ -561,7 +738,7 @@ mod tests {
         let policy = Policy::for_profile::<A>()
             .with_max_decryptions(10)
             .with_max_failed_decryptions(1);
-        let mut rx = Receiver::with_policy(A::new(&[0; 16]), [0; 12], policy).unwrap();
+        let mut rx = Receiver::with_policy(A::new(&[0; 16]), &[0; 12], policy).unwrap();
         assert_eq!(
             rx.open(seq, &mut [], &tag, b"bad"),
             Err(SessionError::AuthenticationFailed)
@@ -581,8 +758,9 @@ mod tests {
         let policy = Policy::for_profile::<Aes128GcmSst14>()
             .with_max_plaintext(4)
             .with_max_ad(2);
-        let mut tx = Sender::with_policy(Aes128GcmSst14::new(&[1; 16]), [2; 12], policy).unwrap();
-        let mut rx = Receiver::with_policy(Aes128GcmSst14::new(&[1; 16]), [2; 12], policy).unwrap();
+        let mut tx = Sender::with_policy(Aes128GcmSst14::new(&[1; 16]), &[2; 12], policy).unwrap();
+        let mut rx =
+            Receiver::with_policy(Aes128GcmSst14::new(&[1; 16]), &[2; 12], policy).unwrap();
 
         let mut oversized = [0u8; 5];
         assert_eq!(
@@ -618,47 +796,97 @@ mod tests {
 
     #[test]
     fn custom_policy_validation_and_small_packet_profile() {
+        // 6-byte tag profile defaults to 2^24 failed decryptions and caps at 2^40.
+        let default6 = Policy::for_profile::<A>();
+        assert_eq!(default6.max_failed_decryptions(), 1u64 << 24);
+        assert_eq!(
+            Policy::for_profile::<Aes128GcmSst12>().max_failed_decryptions(),
+            D_MAX
+        );
+        assert!(Receiver::with_policy(
+            A::new(&[0; 16]),
+            &[0; 12],
+            default6.with_max_failed_decryptions(1u64 << 40),
+        )
+        .is_ok());
+        assert!(Receiver::with_policy(
+            A::new(&[0; 16]),
+            &[0; 12],
+            default6.with_max_failed_decryptions((1u64 << 40).checked_add(1).unwrap()),
+        )
+        .is_err());
+
         // Small-packet policy allows far more than 2^18 records under 6-byte tags.
         let small = Policy::for_profile::<A>()
             .with_max_plaintext(2048)
             .with_max_encryptions(1u64 << 40)
             .with_max_failed_decryptions(1u64 << 24);
-        assert!(Sender::with_policy(A::new(&[0; 16]), [0; 12], small).is_ok());
-        assert!(Receiver::with_policy(A::new(&[0; 16]), [0; 12], small).is_ok());
+        assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], small).is_ok());
+        assert!(Receiver::with_policy(A::new(&[0; 16]), &[0; 12], small).is_ok());
+
+        // Exact volume boundary (48 + ceil(max_plaintext / 16) * 16 bytes per record).
+        for (p, effective) in [(0u64, 48u64), (16, 64), (47, 96), (48, 96), (49, 112)] {
+            let max_e = (1u64 << 54).checked_div(effective).unwrap();
+            let ok = Policy::for_profile::<A>()
+                .with_max_plaintext(p)
+                .with_max_encryptions(max_e);
+            assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], ok).is_ok());
+            let over = ok.with_max_encryptions(max_e.checked_add(1).unwrap());
+            assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], over).is_err());
+        }
+
+        // Default profiles all pass validate (including 12- and 14-byte subkey accounting).
+        assert!(Sender::with_policy(
+            Aes128GcmSst12::new(&[0; 16]),
+            &[0; 12],
+            Policy::for_profile::<Aes128GcmSst12>(),
+        )
+        .is_ok());
+        assert!(Sender::with_policy(
+            Aes128GcmSst14::new(&[0; 16]),
+            &[0; 12],
+            Policy::for_profile::<Aes128GcmSst14>(),
+        )
+        .is_ok());
 
         // Exceeding profile P_MAX, A_MAX, D_MAX, failure > total, or 2^54 volume is rejected.
         let bad_p = Policy::for_profile::<Aes128GcmSst14>().with_max_plaintext((1 << 16) + 1);
-        assert!(Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), [0; 12], bad_p).is_err());
+        assert!(Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), &[0; 12], bad_p).is_err());
 
         let bad_a = Policy::for_profile::<Aes128GcmSst14>().with_max_ad((1 << 12) + 1);
-        assert!(Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), [0; 12], bad_a).is_err());
+        assert!(Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), &[0; 12], bad_a).is_err());
 
         let bad_d = Policy::for_profile::<A>().with_max_decryptions(D_MAX + 1);
-        assert!(Receiver::with_policy(A::new(&[0; 16]), [0; 12], bad_d).is_err());
+        assert!(Receiver::with_policy(A::new(&[0; 16]), &[0; 12], bad_d).is_err());
+
+        let bad_e = Policy::for_profile::<A>()
+            .with_max_plaintext(0)
+            .with_max_encryptions(D_MAX + 1);
+        assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], bad_e).is_err());
 
         let bad_f = Policy::for_profile::<A>()
             .with_max_decryptions(10)
             .with_max_failed_decryptions(11);
-        assert!(Receiver::with_policy(A::new(&[0; 16]), [0; 12], bad_f).is_err());
+        assert!(Receiver::with_policy(A::new(&[0; 16]), &[0; 12], bad_f).is_err());
 
         let bad_vol = Policy::for_profile::<A>().with_max_encryptions(A::MAX_ENCRYPTIONS + 1);
-        assert!(Sender::with_policy(A::new(&[0; 16]), [0; 12], bad_vol).is_err());
+        assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], bad_vol).is_err());
 
-        // Lowering max_decryptions independently inherits max_failed_decryptions.
+        // Lowering max_decryptions independently clamps default max_failed_decryptions.
         let lowered = Policy::for_profile::<A>().with_max_decryptions(10);
         assert_eq!(lowered.max_failed_decryptions(), 10);
-        let rx_low = Receiver::with_policy(A::new(&[0; 16]), [0; 12], lowered).unwrap();
+        let rx_low = Receiver::with_policy(A::new(&[0; 16]), &[0; 12], lowered).unwrap();
         assert_eq!(rx_low.remaining_decryptions(), 10);
         assert_eq!(rx_low.remaining_failed_decryptions(), 10);
         assert!(!rx_low.is_exhausted());
 
         // Zero invocation or failure budgets are rejected at construction.
         let zero_e = Policy::for_profile::<A>().with_max_encryptions(0);
-        assert!(Sender::with_policy(A::new(&[0; 16]), [0; 12], zero_e).is_err());
+        assert!(Sender::with_policy(A::new(&[0; 16]), &[0; 12], zero_e).is_err());
         let zero_d = Policy::for_profile::<A>().with_max_decryptions(0);
-        assert!(Receiver::with_policy(A::new(&[0; 16]), [0; 12], zero_d).is_err());
+        assert!(Receiver::with_policy(A::new(&[0; 16]), &[0; 12], zero_d).is_err());
         let zero_f = Policy::for_profile::<A>().with_max_failed_decryptions(0);
-        assert!(Receiver::with_policy(A::new(&[0; 16]), [0; 12], zero_f).is_err());
+        assert!(Receiver::with_policy(A::new(&[0; 16]), &[0; 12], zero_f).is_err());
 
         // Exhaustion takes precedence over InputTooLong on both Sender and Receiver.
         let tight = Policy::for_profile::<Aes128GcmSst14>()
@@ -666,9 +894,9 @@ mod tests {
             .with_max_encryptions(1)
             .with_max_decryptions(1);
         let mut tx_tight =
-            Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), [0; 12], tight).unwrap();
+            Sender::with_policy(Aes128GcmSst14::new(&[0; 16]), &[0; 12], tight).unwrap();
         let mut rx_tight =
-            Receiver::with_policy(Aes128GcmSst14::new(&[0; 16]), [0; 12], tight).unwrap();
+            Receiver::with_policy(Aes128GcmSst14::new(&[0; 16]), &[0; 12], tight).unwrap();
         let mut msg = [1u8; 2];
         let (seq, tag) = tx_tight.seal(&mut msg, &[]).unwrap();
         assert_eq!(
@@ -682,8 +910,8 @@ mod tests {
         );
 
         // Debug redacts key and salt; ZeroizeOnDrop is implemented.
-        let tx = Sender::new(A::new(&[0xAB; 16]), [0xCD; 12]);
-        let rx = Receiver::new(A::new(&[0xAB; 16]), [0xCD; 12]);
+        let tx = Sender::new(A::new(&[0xAB; 16]), &[0xCD; 12]);
+        let rx = Receiver::new(A::new(&[0xAB; 16]), &[0xCD; 12]);
         let tx_dbg = format!("{tx:?}");
         let rx_dbg = format!("{rx:?}");
         assert!(!tx_dbg.contains("salt") && !tx_dbg.contains("205") && !tx_dbg.contains("171"));
@@ -709,7 +937,7 @@ mod tests {
         let ad = b"header";
         let plaintext = *b"nonce layout check";
 
-        let mut tx = Sender::new(A::new(&key), salt);
+        let mut tx = Sender::new(A::new(&key), &salt);
         tx.next = 256;
         let mut ct = plaintext;
         let (seq, tag) = tx.seal(&mut ct, ad).unwrap();
@@ -732,7 +960,7 @@ mod tests {
         assert_eq!(wire, ct);
         assert_eq!(wire_tag.as_slice(), tag.as_slice());
 
-        let mut rx = Receiver::new(A::new(&key), salt);
+        let mut rx = Receiver::new(A::new(&key), &salt);
         rx.open(256, &mut wire, &wire_tag.into(), ad).unwrap();
         assert_eq!(wire, plaintext);
     }

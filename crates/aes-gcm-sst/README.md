@@ -12,9 +12,9 @@ traffic key per direction and tag size, plus an independent secret 12-byte salt
 shared by that direction's endpoints. Keep one `Sender` and one `Receiver`
 for the life of the key. Never restore stale state, fork a session or reuse its
 key after restart. Rekey when either endpoint loses state or exhausts its
-budget. For 6-byte (48-bit) tag profiles, configure a protocol-appropriate
-`max_failed_decryptions` limit on `Policy` well below `2^48`. Protect and
-erase your own copies of key material and plaintext.
+budget. For 6-byte (48-bit) tag profiles, `Policy` defaults to `2^24` failed
+decryptions (at most `2^40`); adjust it to match your protocol's forgery bound.
+Protect and erase your own copies of key material and plaintext.
 
 ```rust
 # #[cfg(feature = "session")]
@@ -22,7 +22,7 @@ erase your own copies of key material and plaintext.
 use aes_gcm_sst::{Aes256GcmSst12, Receiver, Sender, SessionError};
 
 // Supply independently generated secrets from the surrounding protocol.
-fn example(key: &[u8; 32], salt: [u8; 12]) -> Result<(), SessionError> {
+fn example(key: &[u8; 32], salt: &[u8; 12]) -> Result<(), SessionError> {
     let mut tx = Sender::new(Aes256GcmSst12::new(key), salt);
     let mut rx = Receiver::new(Aes256GcmSst12::new(key), salt);
     let mut data = *b"hello";
@@ -32,7 +32,7 @@ fn example(key: &[u8; 32], salt: [u8; 12]) -> Result<(), SessionError> {
     assert_eq!(&data, b"hello");
     Ok(())
 }
-example(&[0; 32], [0; 12])?; // Test inputs only.
+example(&[0; 32], &[0; 12])?; // Test inputs only.
 # Ok(())
 # }
 # #[cfg(not(feature = "session"))]

@@ -32,7 +32,9 @@ macro_rules! aead_impl {
         $aes_bits:literal,
         $tag_bytes:literal,
         $p_max:expr,
-        $a_max:expr $(,)?
+        $a_max:expr,
+        $default_max_failed:expr,
+        $max_failed:expr $(,)?
     ) => {
         #[doc = concat!("AES-", stringify!($aes_bits), "-GCM-SST")]
         #[doc = concat!("with a ", stringify!($tag_bytes), "-byte authentication tag.")]
@@ -191,8 +193,11 @@ macro_rules! aead_impl {
         impl Profile for $name {
             const MAX_PLAINTEXT: u64 = Self::P_MAX;
             const MAX_AD: u64 = Self::A_MAX;
+            const DEFAULT_MAX_FAILED_DECRYPTIONS: u64 = $default_max_failed;
+            const MAX_FAILED_DECRYPTIONS: u64 = $max_failed;
         }
         const _: () = assert!($name::P_MAX <= CtrGen::<$aes>::MAX_PAYLOAD_LEN);
+        const _: () = assert!($name::P_MAX % 16 == 0);
 
         impl KeySizeUser for $name {
             type KeySize = U<{ $aes_bits / 8 }>;
@@ -218,6 +223,13 @@ macro_rules! aead_impl {
             const TAG_POSITION: TagPosition = TagPosition::Postfix;
         }
 
+        /// Implements RustCrypto's [`AeadInOut`].
+        ///
+        /// # Security
+        ///
+        /// [`AeadInOut::encrypt_in_place`] encrypts the buffer before appending
+        /// the tag. Always reserve at least `TAG_SIZE` bytes of spare capacity
+        /// beforehand, and discard both the buffer and nonce if encryption fails.
         impl AeadInOut for $name {
             #[inline]
             fn encrypt_inout_detached(
@@ -247,9 +259,65 @@ macro_rules! aead_impl {
 }
 
 // Section 4.3, Table 1. Limits are in bytes.
-aead_impl!(Aes128GcmSst6, Aes128Enc, 128, 6, (1 << 36) - 48, 1 << 32);
-aead_impl!(Aes128GcmSst12, Aes128Enc, 128, 12, 1 << 32, 1 << 28);
-aead_impl!(Aes128GcmSst14, Aes128Enc, 128, 14, 1 << 16, 1 << 12);
-aead_impl!(Aes256GcmSst6, Aes256Enc, 256, 6, (1 << 36) - 48, 1 << 32);
-aead_impl!(Aes256GcmSst12, Aes256Enc, 256, 12, 1 << 32, 1 << 28);
-aead_impl!(Aes256GcmSst14, Aes256Enc, 256, 14, 1 << 16, 1 << 12);
+// 6-byte (48-bit) tag profiles cap failed decryptions at 2^24 by default
+// (<= 2^-24 forgery probability) and at most 2^40 (strictly below 2^48).
+aead_impl!(
+    Aes128GcmSst6,
+    Aes128Enc,
+    128,
+    6,
+    (1 << 36) - 48,
+    1 << 32,
+    1 << 24,
+    1 << 40
+);
+aead_impl!(
+    Aes128GcmSst12,
+    Aes128Enc,
+    128,
+    12,
+    1 << 32,
+    1 << 28,
+    1 << 54,
+    1 << 54
+);
+aead_impl!(
+    Aes128GcmSst14,
+    Aes128Enc,
+    128,
+    14,
+    1 << 16,
+    1 << 12,
+    1 << 54,
+    1 << 54
+);
+aead_impl!(
+    Aes256GcmSst6,
+    Aes256Enc,
+    256,
+    6,
+    (1 << 36) - 48,
+    1 << 32,
+    1 << 24,
+    1 << 40
+);
+aead_impl!(
+    Aes256GcmSst12,
+    Aes256Enc,
+    256,
+    12,
+    1 << 32,
+    1 << 28,
+    1 << 54,
+    1 << 54
+);
+aead_impl!(
+    Aes256GcmSst14,
+    Aes256Enc,
+    256,
+    14,
+    1 << 16,
+    1 << 12,
+    1 << 54,
+    1 << 54
+);

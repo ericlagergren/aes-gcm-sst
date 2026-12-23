@@ -29,6 +29,7 @@ jobs:
       - if: matrix.packages
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
       - run: cargo test --locked --workspace --lib --all-features
+      - run: cargo test --locked --workspace --lib --all-features --release
 
   checks:
     runs-on: ubuntu-latest

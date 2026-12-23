@@ -36,7 +36,9 @@ pub trait Generator {
 }
 
 /// A stream of cryptographically secure pseudorandom bytes.
-pub trait Keystream: Sized {
+///
+/// Implementations must clear sensitive internal state on drop.
+pub trait Keystream: Sized + ZeroizeOnDrop {
     /// XOR the next bytes into the output. On exhaustion, return an error
     /// without modifying the output. The first call requests 48 bytes.
     fn apply(&mut self, buf: InOutBuf<'_, '_, u8>) -> Result<(), Error>;
@@ -93,6 +95,22 @@ where
     LeEq<U<T>, MaxTagSize>: NonZero,
 {
     /// Creates a new instance of GCM-SST.
+    ///
+    /// Tag sizes outside `4..=16` bytes are rejected at compile time:
+    ///
+    /// ```compile_fail
+    /// use gcm_sst::{GcmSst, Generator};
+    /// fn zero<G: Generator>(generator: G) {
+    ///     let _ = GcmSst::<G, 0>::new(generator);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use gcm_sst::{GcmSst, Generator};
+    /// fn too_long<G: Generator>(generator: G) {
+    ///     let _ = GcmSst::<G, 17>::new(generator);
+    /// }
+    /// ```
     pub fn new(generator: G) -> Self {
         Self { generator }
     }

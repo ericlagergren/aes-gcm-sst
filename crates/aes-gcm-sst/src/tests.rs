@@ -92,3 +92,82 @@ fn detached_limit_excludes_the_tag() {
     assert!(profile.seal_in_place(&nonce, &mut data, &[]).is_err());
     assert!(profile.seal_in_place(&nonce, &mut [], &[0; 4097]).is_err());
 }
+
+#[test]
+fn tampering_and_combined_error_paths() {
+    let key = [0x33; 16];
+    let nonce = [0x44; 12];
+    let ad = b"abc";
+    let pt = b"defg";
+    let cipher = Aes128GcmSst14::new(&key);
+
+    let mut ct = *pt;
+    let tag = cipher.seal_in_place(&nonce, &mut ct, ad).unwrap();
+
+    // Ciphertext bit-flip fails and leaves buffer untouched.
+    let mut flipped_ct = ct;
+    flipped_ct[0] ^= 1;
+    let saved = flipped_ct;
+    assert!(cipher
+        .open_in_place(&nonce, &mut flipped_ct, &tag, ad)
+        .is_err());
+    assert_eq!(flipped_ct, saved);
+
+    // AAD bit-flip fails.
+    let mut bad_ad = *ad;
+    bad_ad[2] ^= 1;
+    let mut copy = ct;
+    assert!(cipher
+        .open_in_place(&nonce, &mut copy, &tag, &bad_ad)
+        .is_err());
+    assert_eq!(copy, ct);
+
+    // Nonce bit-flip fails.
+    let mut bad_nonce = nonce;
+    bad_nonce[11] ^= 1;
+    assert!(cipher
+        .open_in_place(&bad_nonce, &mut copy, &tag, ad)
+        .is_err());
+    assert_eq!(copy, ct);
+
+    // Boundary shift with identical AAD || ciphertext bytes fails (length block binds split).
+    let mut concat = Vec::with_capacity(ad.len() + ct.len());
+    concat.extend_from_slice(ad);
+    concat.extend_from_slice(&ct);
+    let mut shifted_ct = concat[2..].to_vec();
+    let saved_shifted = shifted_ct.clone();
+    assert!(cipher
+        .open_in_place(&nonce, &mut shifted_ct, &tag, &concat[..2])
+        .is_err());
+    assert_eq!(shifted_ct, saved_shifted);
+
+    // Combined decrypt_in_place rejects bad tag, truncated (< TAG_SIZE), and oversized (> C_MAX).
+    let mut combined = pt.to_vec();
+    cipher
+        .encrypt_in_place((&nonce).into(), ad, &mut combined)
+        .unwrap();
+    let mut bad_combined = combined.clone();
+    *bad_combined.last_mut().unwrap() ^= 1;
+    let saved_bad = bad_combined.clone();
+    assert!(cipher
+        .decrypt_in_place((&nonce).into(), ad, &mut bad_combined)
+        .is_err());
+    assert_eq!(bad_combined, saved_bad);
+
+    let mut truncated = vec![0x99u8; Aes128GcmSst14::TAG_SIZE.saturating_sub(1)];
+    let saved_trunc = truncated.clone();
+    assert!(cipher
+        .decrypt_in_place((&nonce).into(), ad, &mut truncated)
+        .is_err());
+    assert_eq!(truncated, saved_trunc);
+
+    let over_len = usize::try_from(Aes128GcmSst14::C_MAX)
+        .unwrap()
+        .checked_add(1)
+        .unwrap();
+    let mut oversized = vec![0x77u8; over_len];
+    assert!(cipher
+        .decrypt_in_place((&nonce).into(), ad, &mut oversized)
+        .is_err());
+    assert_eq!(oversized.len(), over_len);
+}

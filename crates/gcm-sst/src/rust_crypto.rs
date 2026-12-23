@@ -41,7 +41,7 @@ impl From<aead::Error> for Error {
 /// RustCrypto's checked, buffered adapter. Its zeroize feature is always enabled.
 pub type KeystreamWrapper<T> = StreamCipherCoreWrapper<T>;
 
-impl<T: StreamCipherCore> Keystream for KeystreamWrapper<T>
+impl<T: StreamCipherCore + ZeroizeOnDrop> Keystream for KeystreamWrapper<T>
 where
     T::BlockSize: IsLess<U256, Output = True> + NonZero,
 {
@@ -91,6 +91,13 @@ where
     const TAG_POSITION: TagPosition = TagPosition::Postfix;
 }
 
+/// Implements RustCrypto's [`AeadInOut`].
+///
+/// # Security
+///
+/// [`AeadInOut::encrypt_in_place`] encrypts the buffer before appending the
+/// tag. Always reserve at least `TagSize` bytes of spare capacity beforehand,
+/// and discard both the buffer and nonce if encryption fails.
 impl<G, const T: usize> AeadInOut for GcmSst<G, T>
 where
     G: Generator,
@@ -132,6 +139,14 @@ where
 ///
 /// Formats each counter block as `nonce || 0* || BE32(i)` for `0 <= i <= u32::MAX`
 /// (emitting at most `2^32` blocks) and never carries into the 12-byte nonce.
+///
+/// # Invariants
+///
+/// This flavor is intended solely for sequential consumption through
+/// [`CtrKeystream`], which does not expose `StreamCipherSeek`. Seeking to an
+/// unaligned byte offset at or past block `2^32` is unsupported because
+/// `StreamCipherCoreWrapper::try_seek` pre-fills its byte buffer without
+/// consulting `remaining_blocks`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Be32 {}
 
@@ -166,6 +181,7 @@ where
 
     #[inline(always)]
     fn current_block(cn: &Self::CtrNonce) -> Array<u8, B> {
+        debug_assert!(cn.ctr < (1u64 << 32), "Be32 counter exhausted");
         let mut block = cn.block.clone();
         let [.., b0, b1, b2, b3] = cn.ctr.to_be_bytes();
         if let Some(tail) = block.last_chunk_mut::<4>() {
@@ -177,7 +193,7 @@ where
     #[inline]
     fn next_block(cn: &mut Self::CtrNonce) -> Array<u8, B> {
         let block = Self::current_block(cn);
-        cn.ctr = cn.ctr.saturating_add(1);
+        cn.ctr = cn.ctr.saturating_add(1).min(1u64 << 32);
         block
     }
 
@@ -205,12 +221,65 @@ where
     }
 }
 
+/// Non-seekable keystream adapter returned by [`CtrGen::init`].
+///
+/// Owns a [`Be32Nonce`] and `ReadBuffer` (both zeroized on drop) while
+/// borrowing the parent block cipher by shared reference.
+struct CtrKeystream<'a, C>(KeystreamWrapper<CtrCore<&'a C, Be32>>)
+where
+    C: BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero;
+
+impl<C> ZeroizeOnDrop for CtrKeystream<'_, C>
+where
+    C: BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero,
+{
+}
+
+impl<C> Keystream for CtrKeystream<'_, C>
+where
+    C: BlockCipherEncrypt,
+    C::BlockSize: IsGreaterOrEqual<U16> + IsLess<U256, Output = True> + NonZero,
+    GrEq<C::BlockSize, U16>: NonZero,
+{
+    #[inline]
+    fn apply(&mut self, buf: InOutBuf<'_, '_, u8>) -> Result<(), Error> {
+        self.0.try_apply_keystream_inout(buf).map_err(|_| Error)
+    }
+}
+
 /// A 32-bit big-endian counter-mode [`Generator`] per draft-21 §4.1.
 ///
 /// Formats each counter block as `nonce || 0* || BE32(i)` for `0 <= i <= u32::MAX`,
 /// requires a block size of at least 16 bytes (and less than 256 bytes), and
 /// enforces the `2^32`-block keystream limit internally so the counter can never
 /// carry into the 12-byte nonce.
+///
+/// # Security
+///
+/// `CtrGen` only enforces the `2^32`-block counter capacity (`MAX_PAYLOAD_LEN`)
+/// and does **not** enforce draft-21 §4.3 per-tag-length `P_MAX` or `A_MAX`
+/// limits. AES users should prefer the `aes-gcm-sst` crate, which enforces the
+/// profile limits for each tag size.
+///
+/// Block ciphers with fewer than 16 bytes per block are rejected at compile time:
+///
+/// ```compile_fail
+/// use cipher::{BlockCipherEncClosure, BlockCipherEncrypt, BlockSizeUser};
+/// use gcm_sst::{rust_crypto::CtrGen, typenum::U12};
+///
+/// struct SmallBlock;
+/// impl BlockSizeUser for SmallBlock {
+///     type BlockSize = U12;
+/// }
+/// impl BlockCipherEncrypt for SmallBlock {
+///     fn encrypt_with_backend(&self, _: impl BlockCipherEncClosure<BlockSize = U12>) {}
+/// }
+/// let _ = CtrGen::new(SmallBlock);
+/// ```
 pub struct CtrGen<C> {
     cipher: C,
 }
@@ -286,7 +355,7 @@ where
 
     #[inline]
     fn init(&self, nonce: &Nonce) -> impl Keystream {
-        self.init_wrapper(nonce)
+        CtrKeystream(self.init_wrapper(nonce))
     }
 }
 
@@ -341,9 +410,24 @@ mod tests {
         assert!(ctr.try_apply_keystream(&mut extra).is_err());
         assert_eq!(extra, [0xAAu8; 1]);
 
-        // Seeking past 2^32 blocks leaves zero remaining capacity.
-        ctr.try_seek(1u64 << 36).unwrap();
+        // Partial-block consumption across the final block u32::MAX (1 + 15 bytes),
+        // then exhaustion on the very next byte.
+        let mut expected_last = iv;
+        *expected_last.last_chunk_mut::<4>().unwrap() = u32::MAX.to_be_bytes();
+        cipher.encrypt_block(&mut expected_last);
+        let mut ctr = gen.init_wrapper(&nonce);
+        ctr.try_seek(u64::from(u32::MAX) << 4).unwrap();
+        let mut head = [0u8; 1];
+        let mut tail = [0u8; 15];
+        ctr.try_apply_keystream(&mut head).unwrap();
+        ctr.try_apply_keystream(&mut tail).unwrap();
+        let mut combined = [0u8; 16];
+        let (first, rest) = combined.split_at_mut(1);
+        first.copy_from_slice(&head);
+        rest.copy_from_slice(&tail);
+        assert_eq!(combined.as_slice(), expected_last.as_slice());
         assert!(ctr.try_apply_keystream(&mut extra).is_err());
+        assert_eq!(extra, [0xAAu8; 1]);
     }
 
     #[test]
