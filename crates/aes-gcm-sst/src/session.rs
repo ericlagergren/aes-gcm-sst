@@ -686,11 +686,54 @@ mod tests {
         let rx = Receiver::new(A::new(&[0xAB; 16]), [0xCD; 12]);
         let tx_dbg = format!("{tx:?}");
         let rx_dbg = format!("{rx:?}");
-        assert!(!tx_dbg.contains("salt"));
-        assert!(!rx_dbg.contains("salt"));
+        assert!(!tx_dbg.contains("salt") && !tx_dbg.contains("205") && !tx_dbg.contains("171"));
+        assert!(!rx_dbg.contains("salt") && !rx_dbg.contains("205") && !rx_dbg.contains("171"));
 
         fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
         assert_zeroize_on_drop::<Sender<A>>();
         assert_zeroize_on_drop::<Receiver<A>>();
+    }
+
+    #[test]
+    fn nonce_layout_at_seq_256() {
+        let key = [0x42; 16];
+        // Byte 10 is odd (0x1b) so XOR (0x1a), add (0x1c), and OR (0x1b) all differ.
+        let salt = [
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1b, 0x1c,
+        ];
+        // Expected nonce for seq = 256 (0x0000_0000_0000_0100):
+        // salt XOR (0^32 || BE64(256)) flips only byte 10 from 0x1b to 0x1a.
+        let expected_nonce = [
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1c,
+        ];
+        let ad = b"header";
+        let plaintext = *b"nonce layout check";
+
+        let mut tx = Sender::new(A::new(&key), salt);
+        tx.next = 256;
+        let mut ct = plaintext;
+        let (seq, tag) = tx.seal(&mut ct, ad).unwrap();
+        assert_eq!(seq, 256);
+
+        // Independently verify Sender output against the stateless cipher and
+        // hardcoded expected nonce without calling session::nonce or Receiver.
+        let stateless = A::new(&key);
+        let mut pt = ct;
+        stateless
+            .open_in_place(&expected_nonce, &mut pt, tag.as_ref(), ad)
+            .unwrap();
+        assert_eq!(pt, plaintext);
+
+        // Independently seal with the hardcoded nonce and verify Receiver accepts it.
+        let mut wire = plaintext;
+        let wire_tag = stateless
+            .seal_in_place(&expected_nonce, &mut wire, ad)
+            .unwrap();
+        assert_eq!(wire, ct);
+        assert_eq!(wire_tag.as_slice(), tag.as_slice());
+
+        let mut rx = Receiver::new(A::new(&key), salt);
+        rx.open(256, &mut wire, &wire_tag.into(), ad).unwrap();
+        assert_eq!(wire, plaintext);
     }
 }

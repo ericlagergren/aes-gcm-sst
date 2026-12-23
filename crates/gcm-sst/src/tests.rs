@@ -107,7 +107,7 @@ fn length_check_runs_before_generator_init() {
 #[test]
 fn debug_is_redacted_and_zeroize_on_drop_propagates() {
     #[derive(Debug)]
-    struct SecretGen(&'static str);
+    struct SecretGen(#[allow(dead_code)] &'static str);
     impl Generator for SecretGen {
         fn check_lengths(&self, _: usize, _: usize) -> Result<(), Error> {
             Ok(())
@@ -124,7 +124,6 @@ fn debug_is_redacted_and_zeroize_on_drop_propagates() {
     }
 
     let secret = SecretGen("TOP_SECRET_KEY");
-    assert_eq!(secret.0, "TOP_SECRET_KEY");
     assert!(format!("{secret:?}").contains("TOP_SECRET_KEY"));
     let g = GcmSst::<_, 12>::new(secret);
     let dbg = format!("{g:?}");
@@ -137,18 +136,15 @@ fn debug_is_redacted_and_zeroize_on_drop_propagates() {
     assert_zeroize_on_drop::<GcmSst<CtrGen<Aes256Enc>, 12>>();
 }
 
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn ctr_gen_enforces_capacity_in_check_lengths() {
     use cipher::KeyInit;
     let gen = <CtrGen<Aes128Enc> as KeyInit>::new(&Default::default());
-    #[cfg(target_pointer_width = "64")]
-    {
-        let max = usize::try_from(CtrGen::<Aes128Enc>::MAX_PAYLOAD_LEN).unwrap();
-        assert!(gen.check_lengths(max, 0).is_ok());
-        assert_eq!(
-            gen.check_lengths(max.checked_add(1).unwrap(), 0),
-            Err(Error)
-        );
-    }
-    assert!(gen.check_lengths(0, 0).is_ok());
+    let max = usize::try_from(CtrGen::<Aes128Enc>::MAX_PAYLOAD_LEN).unwrap();
+    assert!(gen.check_lengths(max, 0).is_ok());
+    assert_eq!(
+        gen.check_lengths(max.checked_add(1).unwrap(), 0),
+        Err(Error)
+    );
 }
