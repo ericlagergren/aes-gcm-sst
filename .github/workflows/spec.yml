@@ -1,0 +1,22 @@
+name: Check IETF revision
+on:
+  schedule:
+    - cron: '15 10 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  revision:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report a new draft or RFC for manual review
+        run: |
+          curl -fsSL --retry 3 https://datatracker.ietf.org/api/v1/doc/document/draft-mattsson-cfrg-aes-gcm-sst/ -o document.json
+          python3 - <<'PY'
+          import json
+          with open("document.json") as f:
+              doc = json.load(f)
+          if doc["rev"] != "21" or doc.get("rfc_number") or doc.get("rfc"):
+              raise SystemExit("Review the new IETF publication and update the draft pin and test vectors")
+          print("Tracking", doc["name"], doc["rev"])
+          PY

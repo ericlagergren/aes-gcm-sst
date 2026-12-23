@@ -1,21 +1,53 @@
-[package]
-name = "aes-gcm-sst"
-version = "0.1.0"
+[workspace]
+resolver = "2"
+
+members = ["crates/*"]
+
+default-members = ["crates/*"]
+
+[workspace.package]
+authors = ["Eric Lagergren"]
 edition = "2021"
-description = """
- TODO
-"""
+rust-version = "1.89"
 license = "BSD-3-Clause"
-readme = "README.md"
-repository = "https://github.com/ericlagergren/stream-rs"
-keywords = [ "aes-gcm", "aes-gcm-sst" ]
-categories = [ "cryptography", "no-std" ]
+repository = "https://github.com/ericlagergren/aes-gcm-sst"
 
-[features]
-default = []
+[workspace.lints.rust]
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_op_in_unsafe_fn = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
 
-[dependencies]
+[workspace.lints.clippy]
+alloc_instead_of_core = "warn"
+arithmetic_side_effects = "warn"
+cast_lossless = "warn"
+cast_possible_wrap = "warn"
+cast_precision_loss = "warn"
+cast_sign_loss = "warn"
+expect_used = "warn"
+implicit_saturating_sub = "warn"
+indexing_slicing = "warn"
+missing_panics_doc = "warn"
+panic = "warn"
+ptr_as_ptr = "warn"
+string_slice = "warn"
+transmute_ptr_to_ptr = "warn"
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+wildcard_imports = "warn"
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = ["--cfg", "docsrs"]
+[workspace.dependencies]
+aead = { version = "0.6", default-features = false }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+cipher = { version = "0.5", default-features = false, features = ["zeroize"] }
+ctr = { version = "0.10", default-features = false, features = ["zeroize"] }
+inout = { version = "0.2", default-features = false }
+polyhash = { version = "0.3.1", default-features = false, features = ["zeroize"] }
+subtle = { version = "2.6", default-features = false, features = ["core_hint_black_box"] }
+typenum = { version = "1.20", default-features = false }
+zeroize = { version = "1.9", default-features = false }
+
+# Dev
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }

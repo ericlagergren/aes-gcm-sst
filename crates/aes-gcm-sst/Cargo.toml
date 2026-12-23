@@ -1,0 +1,40 @@
+[package]
+name = "aes-gcm-sst"
+version = "0.1.0"
+description = "AES-GCM-SST authenticated encryption per draft-mattsson-cfrg-aes-gcm-sst-21"
+rust-version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+repository.workspace = true
+documentation = "https://docs.rs/aes-gcm-sst"
+keywords = [ "aes-gcm", "aes-gcm-sst" ]
+categories = [ "cryptography", "no-std", "no-std::no-alloc" ]
+
+[lints]
+workspace = true
+
+[features]
+default = ["session"]
+session = []
+# Backwards-compatible feature. Cleanup is always enabled.
+zeroize = []
+alloc = ["aead/alloc", "gcm-sst/alloc"]
+std = ["alloc", "gcm-sst/std"]
+
+[dependencies]
+aead.workspace = true
+aes.workspace = true
+gcm-sst = { version = "0.1.0", path = "../gcm-sst", features = ["rust-crypto"] }
+inout.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+gcm-sst = { version = "0.1.0", path = "../gcm-sst", features = ["testing"] }
+criterion.workspace = true
+aead = { workspace = true, features = ["alloc"] }
+
+[[bench]]
+name = "throughput"
+harness = false

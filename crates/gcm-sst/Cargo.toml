@@ -1,0 +1,49 @@
+[package]
+name = "gcm-sst"
+version = "0.1.0"
+description = "GCM-SST authenticated encryption per draft-mattsson-cfrg-aes-gcm-sst-21"
+rust-version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+repository.workspace = true
+documentation = "https://docs.rs/gcm-sst"
+keywords = [ "gcm", "gcm-sst" ]
+categories = [ "cryptography", "no-std", "no-std::no-alloc" ]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Backwards-compatible feature. Cleanup is always enabled.
+zeroize = []
+alloc = ["aead?/alloc", "cipher?/alloc", "ctr?/alloc", "zeroize/alloc"]
+std = ["alloc", "zeroize/std"]
+rust-crypto = ["dep:aead", "dep:cipher", "dep:ctr"]
+testing = ["std", "rust-crypto", "dep:hex", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+aead = { workspace = true, optional = true }
+cipher = { workspace = true, optional = true }
+ctr = { workspace = true, optional = true }
+inout.workspace = true
+polyhash.workspace = true
+subtle.workspace = true
+typenum = { workspace = true, features = ["const-generics"] }
+zeroize.workspace = true
+hex = { version = "0.4", features = ["serde"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+# Cargo removes path-only dev dependencies when packaging. Unit tests
+# need these crates without activating features via a dependency on self.
+aead.workspace = true
+cipher.workspace = true
+ctr.workspace = true
+hex = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+aes.workspace = true
